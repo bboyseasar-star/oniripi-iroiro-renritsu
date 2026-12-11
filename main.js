@@ -374,7 +374,7 @@ class App {
         document.getElementById("drill-score").innerText = "0";
         
         // 手書きスペースのサイズを実物サイズに調整 (画面がアクティブになった後)
-        setTimeout(() => this.resizeCanvas(), 50);
+        setTimeout(() => this.resizeCanvas(true), 50);
 
         // 問題読み込み
         this.loadQuestion();
@@ -972,32 +972,46 @@ class App {
 
         // リサイズ時のリサイズ処理登録
         window.addEventListener("resize", () => this.resizeCanvas());
+        // 欄の大きさが変わったら（並びの確定・回転など）内部の大きさも合わせ直す
+        if (window.ResizeObserver) new ResizeObserver(() => this.resizeCanvas()).observe(canvas);
 
         // マウス描画イベント
-        canvas.addEventListener("mousedown", (e) => this.startDrawing(e));
+        canvas.addEventListener("mousedown", (e) => { this.resizeCanvas(); this.startDrawing(e); });
         canvas.addEventListener("mousemove", (e) => this.draw(e));
         canvas.addEventListener("mouseup", () => this.stopDrawing());
         canvas.addEventListener("mouseout", () => this.stopDrawing());
 
         // タッチ描画イベント (スマートフォン・タブレット / Chromebookのタッチスクリーン対応)
-        canvas.addEventListener("touchstart", (e) => this.startDrawingTouch(e), { passive: false });
+        canvas.addEventListener("touchstart", (e) => { this.resizeCanvas(); this.startDrawingTouch(e); }, { passive: false });
         canvas.addEventListener("touchmove", (e) => this.drawTouch(e), { passive: false });
         canvas.addEventListener("touchend", () => this.stopDrawing());
+        canvas.addEventListener("touchcancel", () => this.stopDrawing());
     }
 
-    resizeCanvas() {
+    // 欄の見た目の大きさに内部の大きさを合わせる（変わったときだけ。書いた線は位置を保って残す。clear=true なら消す）
+    resizeCanvas(clear = false) {
         if (!this.canvas) return;
         const rect = this.canvas.getBoundingClientRect();
-        
-        // デバイスのピクセル解像度比率（Retina等高精細対応）
+        if (rect.width <= 0 || rect.height <= 0) return;
         const dpr = window.devicePixelRatio || 1;
-        
-        // 内部の解像度を決定
-        this.canvas.width = rect.width * dpr;
-        this.canvas.height = rect.height * dpr;
-        
-        // 描画座標をスケーリング
-        this.ctx.scale(dpr, dpr);
+        const w = Math.round(rect.width * dpr), h = Math.round(rect.height * dpr);
+        const prevDpr = this.canvasDpr || dpr;
+        if (!clear && this.canvas.width === w && this.canvas.height === h && prevDpr === dpr) return;
+        let old = null;
+        if (!clear && this.canvas.width > 0 && this.canvas.height > 0) {
+            old = document.createElement("canvas");
+            old.width = this.canvas.width; old.height = this.canvas.height;
+            old.getContext("2d").drawImage(this.canvas, 0, 0);
+        }
+        this.canvas.width = w;
+        this.canvas.height = h;
+        if (old) {
+            const k = dpr / prevDpr;
+            this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+            this.ctx.drawImage(old, 0, 0, old.width * k, old.height * k);
+        }
+        this.canvasDpr = dpr;
+        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         
         // ペン先のスタイルを設定（見やすいシアン色、適度な太さ）
         this.ctx.strokeStyle = "#38bdf8"; // 明るいスカイブルー
@@ -1006,21 +1020,22 @@ class App {
         this.ctx.lineJoin = "round";
     }
 
-    getMousePos(e) {
+    // ペン先の位置（見た目と内部の大きさがずれていても、倍率で補正する）
+    toCanvasPos(clientX, clientY) {
         const rect = this.canvas.getBoundingClientRect();
-        return {
-            x: e.clientX - rect.left,
-            y: e.clientY - rect.top
-        };
+        const dpr = this.canvasDpr || window.devicePixelRatio || 1;
+        const sx = rect.width > 0 ? this.canvas.width / rect.width / dpr : 1;
+        const sy = rect.height > 0 ? this.canvas.height / rect.height / dpr : 1;
+        return { x: (clientX - rect.left) * sx, y: (clientY - rect.top) * sy };
+    }
+
+    getMousePos(e) {
+        return this.toCanvasPos(e.clientX, e.clientY);
     }
 
     getTouchPos(e) {
-        const rect = this.canvas.getBoundingClientRect();
         const touch = e.touches[0];
-        return {
-            x: touch.clientX - rect.left,
-            y: touch.clientY - rect.top
-        };
+        return this.toCanvasPos(touch.clientX, touch.clientY);
     }
 
     startDrawing(e) {
@@ -1072,8 +1087,10 @@ class App {
     clearScratchpad() {
         if (!this.canvas || !this.ctx) return;
         // Canvasを透明にクリア
-        const dpr = window.devicePixelRatio || 1;
-        this.ctx.clearRect(0, 0, this.canvas.width / dpr, this.canvas.height / dpr);
+        this.ctx.save();
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        this.ctx.restore();
     }
 }
 
